@@ -100,7 +100,7 @@ export const recomendation2Repository = async (
   const root = process.cwd();
   // Se 'data' está dentro de 'src', o caminho na execução (dist) deve ser ajustado:
   const modelDir = path.join(root, "src", "data", "modelo_onnx");
-  const onnxPath = path.join(modelDir, "model.onnx"); 
+  const onnxPath = path.join(modelDir, "model_quantized.onnx"); 
   const jsonPath = path.join(root, "src", "data", "mapeamento.json");
   const npyPath = path.join(root, "src", "data", "vetores_inteligentes.npy");
 

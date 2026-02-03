@@ -65,7 +65,7 @@ var recomendation2Repository = async (perguntaUsuario, topN = 4) => {
   }
   const root = process.cwd();
   const modelDir = path.join(root, "src", "data", "modelo_onnx");
-  const onnxPath = path.join(modelDir, "model.onnx");
+  const onnxPath = path.join(modelDir, "model_quantized.onnx");
   const jsonPath = path.join(root, "src", "data", "mapeamento.json");
   const npyPath = path.join(root, "src", "data", "vetores_inteligentes.npy");
   if (!session || !tokenizer) {
