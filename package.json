@@ -5,7 +5,7 @@
   "description": "",
   "main": "server.js",
   "scripts": {
-    "dist": "tsup src/server.ts --out-dir dist --format esm --target node20 --minify --clean --no-sourcemap"
+    "dist": "tsup src/server.ts --out-dir dist --format esm --target node20 --external onnxruntime-node --minify --clean",
     "start": "tsx --env-file=.env src/server.ts",
     "start:dist": "npm run dist && node --env-file=.env dist/server.js"
   },
