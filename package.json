@@ -7,7 +7,8 @@
   "scripts": {
     "dist": "tsup src/server.ts --out-dir dist --format esm --target node20 --external onnxruntime-node --minify --clean",
     "start": "tsx --env-file=.env src/server.ts",
-    "start:dist": "npm run dist && node --env-file=.env dist/server.js"
+    "start:dist": "npm run dist && node --env-file=.env dist/server.js",
+    "start:watch": "tsx watch --env-file=.env src/server.ts"
   },
   "keywords": [],
   "author": "",
@@ -21,7 +22,6 @@
     "@xenova/transformers": "^2.17.2",
     "cors": "^2.8.6",
     "express": "^5.2.1",
-    "numpy-parser": "^1.2.3",
-    "onnxruntime-node": "^1.23.2"
+    "numpy-parser": "^1.2.3"
   }
 }

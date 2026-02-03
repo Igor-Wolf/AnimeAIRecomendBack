@@ -75,139 +75,96 @@ export const recomendation1Repository = (
 };
 import fs from "fs";
 import path from "path";
-import * as ort from "onnxruntime-node";
 import * as numpy from "numpy-parser";
+import { env, pipeline } from "@xenova/transformers";
 
-// Cache para os recursos
-let session: ort.InferenceSession | null = null;
-let tokenizer: any = null;
-let transformersLib: any = null;
+// --- CONFIGURAÇÃO ENXUTA (LITE/WASM) ---
+const root = process.cwd();
 
-export const recomendation2Repository = async (
-  perguntaUsuario: string,
-  topN = 4
-): Promise<any[]> => {
+// Define a raiz de busca para os modelos
+env.localModelPath = path.join(root, "src", "data"); 
+env.allowLocalModels = true;
+env.allowRemoteModels = false;
+
+// Força o uso de WebAssembly para manter o pacote leve (sem binários nativos)
+env.backends.onnx.wasm.numThreads = 1; 
+
+let extractor: any = null;
+let mapeamento: any = null;
+let npyBase: any = null;
+
+/**
+ * Repositório de recomendação utilizando IA com motor ONNX (WASM)
+ */
+export const recomendation2Repository = async (perguntaUsuario: string, topN = 4) => {
   
-  // 1. CARREGAMENTO DINÂMICO DA LIB (Resolve ERR_REQUIRE_ESM)
-  if (!transformersLib) {
-    // Usamos o import() dinâmico para lidar com pacotes ESM
-    transformersLib = await import("@xenova/transformers");
-    transformersLib.env.allowLocalModels = true;
-    transformersLib.env.remoteModels = false;
-  }
-
-  // 2. CAMINHOS (Usando process.cwd() para evitar o erro do import.meta no build)
-  const root = process.cwd();
-  // Se 'data' está dentro de 'src', o caminho na execução (dist) deve ser ajustado:
-  const modelDir = path.join(root, "src", "data", "modelo_onnx");
-  const onnxPath = path.join(modelDir, "model_quantized.onnx"); 
-  const jsonPath = path.join(root, "src", "data", "mapeamento.json");
-  const npyPath = path.join(root, "src", "data", "vetores_inteligentes.npy");
-
-  // 3. INICIALIZAÇÃO DO MODELO
-  if (!session || !tokenizer) {
+  // 1. INICIALIZAÇÃO ÚNICA (Singleton Pattern)
+  if (!extractor) {
     try {
-      const tokenizerJsonPath = path.join(modelDir, "tokenizer.json");
-      const tokenizerConfigPath = path.join(modelDir, "tokenizer_config.json");
+      console.log("🚀 Inicializando Extrator de Características (WASM)...");
 
-      if (!fs.existsSync(tokenizerJsonPath)) {
-        throw new Error(`Arquivo não encontrado: ${tokenizerJsonPath}`);
-      }
+      // pipeline('feature-extraction', 'NOME_DA_PASTA_DENTRO_DE_LOCALMODELPATH')
+      extractor = await pipeline("feature-extraction", "modelo_onnx", {
+        model_file_name: "model_quantized", // Busca por onnx/model_quantized.onnx
+        quantized: true,
+      });
 
-      const tokenizerJSON = JSON.parse(fs.readFileSync(tokenizerJsonPath, "utf-8"));
-      const tokenizerConfig = JSON.parse(fs.readFileSync(tokenizerConfigPath, "utf-8"));
+      // Carregamento da base de dados local
+      const jsonPath = path.join(root, "src", "data", "mapeamento.json");
+      const npyPath = path.join(root, "src", "data", "vetores_inteligentes.npy");
 
-      // Instancia o tokenizer da lib carregada dinamicamente
-      tokenizer = new transformersLib.PreTrainedTokenizer(tokenizerJSON, tokenizerConfig);
-      session = await ort.InferenceSession.create(onnxPath);
+      mapeamento = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
       
-      console.log("✅ Motor ONNX carregado com sucesso!");
+      const bufferNpy = fs.readFileSync(npyPath);
+      // Parsing do arquivo .npy para acesso aos vetores
+      npyBase = numpy.fromArrayBuffer(
+        bufferNpy.buffer.slice(bufferNpy.byteOffset, bufferNpy.byteOffset + bufferNpy.byteLength)
+      );
+      
+      console.log("✅ Motor de recomendação e base de dados carregados!");
     } catch (err: any) {
-      console.error("❌ Erro na carga:", err.message);
+      console.error("❌ Erro na inicialização do repositório:", err.message);
       throw err;
     }
   }
 
-  // 4. PROCESSAMENTO
-  try {
-    const mapeamento = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
-    const bufferNpy = fs.readFileSync(npyPath);
-    const npyBase = numpy.fromArrayBuffer(
-      bufferNpy.buffer.slice(bufferNpy.byteOffset, bufferNpy.byteOffset + bufferNpy.byteLength)
-    );
+  // 2. PROCESSAMENTO DA ENTRADA (Tokenização + Inferência + Mean Pooling)
+  // O pipeline já devolve o vetor pronto e normalizado
+  const output = await extractor(perguntaUsuario, { 
+    pooling: "mean", 
+    normalize: true 
+  });
+  
+  const vetorBuscaNorm = Array.from(output.data) as number[];
+
+  // 3. CÁLCULO DE SIMILARIDADE DE COSSENO
+  const [rows, cols] = npyBase.shape;
+  const scores: { idx: number; score: number }[] = [];
+  const buscaLimpa = perguntaUsuario.trim().toLowerCase();
+
+  for (let i = 0; i < rows; i++) {
+    // Evita recomendar o próprio item que o usuário pesquisou
+    if (mapeamento[i].titulo.toLowerCase().trim() === buscaLimpa) continue;
+
+    const vBase = npyBase.data.slice(i * cols, (i + 1) * cols);
+    let dotProduct = 0;
     
-    const [rows, cols] = npyBase.shape;
-
-    const encoded = await tokenizer(perguntaUsuario, {
-      padding: true,
-      truncation: true,
-      return_tensors: "pt",
-    });
-
-    const modelInputs: any = {};
-    for (const name of session.inputNames) {
-      if (encoded[name]) {
-        modelInputs[name] = new ort.Tensor(
-          "int64", 
-          BigInt64Array.from(encoded[name].data), 
-          encoded[name].dims
-        );
-      }
+    // Como ambos os vetores estão normalizados (L2), Dot Product = Similaridade de Cosseno
+    for (let j = 0; j < cols; j++) {
+      dotProduct += vetorBuscaNorm[j] * vBase[j];
     }
-
-    const output = await session.run(modelInputs);
-    const tokenEmbeddings = output[session.outputNames[0]];
-
-    // MEAN POOLING
-    const [batch, seqLen, dim] = tokenEmbeddings.dims;
-    const embsData = tokenEmbeddings.data as Float32Array;
-    const maskData = encoded.attention_mask.data as BigUint64Array;
-
-    let sumEmbeddings = new Float32Array(dim).fill(0);
-    let sumMask = 0;
-
-    for (let i = 0; i < seqLen; i++) {
-      // Usando Number() para evitar erro de BigInt literal no build ES2015
-      if (Number(maskData[i]) === 1) {
-        sumMask++;
-        for (let d = 0; d < dim; d++) {
-          sumEmbeddings[d] += embsData[i * dim + d];
-        }
-      }
-    }
-
-    const meanEmbedding = sumEmbeddings.map(v => v / (sumMask || 1e-9));
-    const magnitude = Math.sqrt(meanEmbedding.reduce((a, b) => a + b * b, 0));
-    const vetorBuscaNorm = meanEmbedding.map(v => v / (magnitude || 1e-9));
-
-    // SIMILARIDADE
-    const nomeBuscaLimpo = perguntaUsuario.trim().toLowerCase();
-    const scores: { idx: number; score: number }[] = [];
-
-    for (let i = 0; i < rows; i++) {
-      const nomeFilmeBase = mapeamento[i].titulo.trim().toLowerCase();
-      if (nomeFilmeBase === nomeBuscaLimpo) continue;
-
-      const vetorBase = npyBase.data.slice(i * cols, (i + 1) * cols);
-      let dot = 0;
-      for (let j = 0; j < cols; j++) {
-        dot += vetorBuscaNorm[j] * vetorBase[j];
-      }
-      scores.push({ idx: i, score: dot });
-    }
-
-    return scores
-      .sort((a, b) => b.score - a.score)
-      .slice(0, topN)
-      .map(item => ({
-        titulo: mapeamento[item.idx].titulo,
-        similaridade: `${(item.score * 100).toFixed(2)}%`,
-        img: mapeamento[item.idx].img
-        
-      }));
-
-  } catch (error: any) {
-    console.error("❌ Erro no processamento:", error.message);
-    throw error;
+    
+    scores.push({ idx: i, score: dotProduct });
   }
+
+  // 4. ORDENAÇÃO E RETORNO
+  return scores
+    .sort((a, b) => b.score - a.score) // Do maior score para o menor
+    .slice(0, topN)
+    .map(item => ({
+      titulo: mapeamento[item.idx].titulo,
+      similaridade: `${(item.score * 100).toFixed(2)}%`,
+      img: mapeamento[item.idx].img 
+      
+    }));
 };
